@@ -35,7 +35,11 @@ pub fn explain(elf: &[u8], entry: u64, svd: &[u8]) -> Result<Value> {
             "svd": interpretation
         })
     }).collect::<Vec<_>>();
-    Ok(json!({"schema": 1, "records": records}))
+    let mut evidence = json!({"schema": 1, "records": records});
+    if !catalog.warnings.is_empty() {
+        evidence["warnings"] = json!(catalog.warnings);
+    }
+    Ok(evidence)
 }
 
 /// Render a record emitted by `explain` for the native annotation store.

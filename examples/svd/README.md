@@ -32,3 +32,5 @@ cargo run --locked --example svd_corpus -- /path/to/cmsis-svd-data /tmp/svd-repo
 ```
 
 Use a new report path. The runner parses every tracked `.svd` file with the same Rust catalogue used by `svd-explain`. Each row includes the Git-relative path, file digest and either the catalogue counts or an error. `registers` counts named views, `addresses` counts distinct register start addresses, and `fields` counts fields across those views. Compare reports by path rather than row order; corpus coverage alone does not establish that each field is correct.
+
+A successful row may also have a `warnings` object, shared with the JSON output of `svd-explain`. Its counts distinguish usable hardware layouts with incomplete metadata from files read without qualification. For example, an out-of-range enumeration cannot label a write; the numeric field value is still available. A one-bit register is not silently treated as an eight-bit access. When alternate groups distinguish multiple views with the same name, the qualified spelling is `PERIPHERAL.REGISTER@GROUP`. Conflicting base addresses and fields extending beyond their register remain errors.

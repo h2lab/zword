@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::{Context, Result, bail, ensure};
 
@@ -39,7 +39,8 @@ struct Resolver<'a> {
     enums: HashMap<&'a str, Vec<&'a Node>>,
     owners: HashMap<Id, &'a Node>,
     arrays: HashMap<Id, Vec<(&'a str, &'a str, &'a Node)>>,
-    bases: HashMap<Id, Target<'a>>,
+    bases: HashMap<Id, Option<Target<'a>>>,
+    warnings: BTreeMap<String, usize>,
     resolving: HashSet<Id>,
     work: usize,
     bytes: usize,
@@ -63,7 +64,65 @@ fn group<'a>(parent: &str, tag: &'a str) -> &'a str {
     }
 }
 
-fn normalize_positions(n: &mut Node) -> Result<()> {
+fn normalize_register(n: &mut Node, warnings: &mut BTreeMap<String, usize>) -> Result<()> {
+    if n.children.iter().any(|c| c.tag == "field") {
+        ensure!(
+            n.one("fields")?.is_none(),
+            "mixed direct and grouped register fields"
+        );
+        let fields = n.children.extract_if(.., |c| c.tag == "field").collect();
+        n.children.push(Node {
+            tag: "fields".into(),
+            derived_from: None,
+            text: String::new(),
+            children: fields,
+        });
+        super::warn(warnings, "register_fields_ungrouped");
+    }
+    if let Some(range) = n.one("range")? {
+        ensure!(
+            n.one("writeConstraint")?.is_none(),
+            "conflicting register write constraints"
+        );
+        range.accepts(&["minimum", "maximum"])?;
+        let low = number(range.required("minimum")?)?;
+        let high = number(range.required("maximum")?)?;
+        ensure!(low <= high, "reversed register write constraint range");
+        let index = n.children.iter().position(|c| c.tag == "range").unwrap();
+        let range = n.children.swap_remove(index);
+        n.children.push(Node {
+            tag: "writeConstraint".into(),
+            derived_from: None,
+            text: String::new(),
+            children: vec![range],
+        });
+        super::warn(warnings, "register_range_ungrouped");
+    }
+    // No field bit range exists to which a register-level enum could apply.
+    // Only discard label metadata, not arbitrary malformed subtrees.
+    for group in n.children.iter().filter(|c| c.tag == "enumeratedValues") {
+        group.accepts(&["name", "usage", "headerEnumName", "enumeratedValue"])?;
+        for child in &group.children {
+            if child.tag == "enumeratedValue" {
+                child.accepts(&["name", "description", "value", "isDefault"])?;
+                ensure!(
+                    child.children.iter().all(|c| c.children.is_empty()),
+                    "unexpected nested enum metadata"
+                );
+            } else {
+                ensure!(child.children.is_empty(), "unexpected nested enum metadata");
+            }
+        }
+        super::warn(warnings, "enum_outside_field");
+    }
+    n.children.retain(|c| c.tag != "enumeratedValues");
+    Ok(())
+}
+
+fn normalize(n: &mut Node, warnings: &mut BTreeMap<String, usize>) -> Result<()> {
+    if n.tag == "register" {
+        normalize_register(n, warnings)?;
+    }
     if n.tag == "field" {
         let bounds = match (n.get("bitRange")?, n.number("lsb")?, n.number("msb")?) {
             (None, None, None) => None,
@@ -100,7 +159,7 @@ fn normalize_positions(n: &mut Node) -> Result<()> {
         }
     }
     for child in &mut n.children {
-        normalize_positions(child)?;
+        normalize(child, warnings)?;
     }
     Ok(())
 }
@@ -260,7 +319,7 @@ impl<'a> Resolver<'a> {
             return Ok(None);
         };
         if let Some(&base) = self.bases.get(&(n as Id)) {
-            return Ok(Some(base));
+            return Ok(base);
         }
         ensure!(
             depth < 64 && self.resolving.insert(n),
@@ -270,6 +329,10 @@ impl<'a> Resolver<'a> {
             n.tag != "enumeratedValues" || n.children.is_empty(),
             "derived enumeratedValues cannot override the referenced enumeration"
         );
+        ensure!(
+            !reference.split('.').any(str::is_empty),
+            "empty component in derivedFrom {reference}"
+        );
         let mut parts = reference.split('.').peekable();
         let local = !reference.contains('.');
         let mut scope = if local {
@@ -278,23 +341,24 @@ impl<'a> Resolver<'a> {
             std::ptr::null()
         };
         let mut target = None;
-        while let Some(part) = parts.next() {
-            ensure!(
-                !part.is_empty(),
-                "empty component in derivedFrom {reference}"
-            );
-            target = self.child(
-                scope,
-                part,
-                parts.peek().is_none().then_some(n.tag.as_str()),
-                depth,
-            )?;
-            let Some(next) = target else { break };
-            scope = next.node;
+        let is_enum = n.tag == "enumeratedValues";
+        // An unqualified enum name must identify one declaration throughout
+        // the description, even if one of several matches is in this field.
+        if !is_enum || !local {
+            while let Some(part) = parts.next() {
+                target = self.child(
+                    scope,
+                    part,
+                    parts.peek().is_none().then_some(n.tag.as_str()),
+                    depth,
+                )?;
+                let Some(next) = target else { break };
+                scope = next.node;
+            }
         }
         // Unlike other SVD references, enum set names may also be qualified
         // with just enough trailing path components to identify a unique set.
-        if target.is_none() && n.tag == "enumeratedValues" {
+        if target.is_none() && is_enum {
             let last = reference.rsplit('.').next().unwrap();
             if let Some(candidates) = self.enums.get(last) {
                 let cost = candidates
@@ -319,20 +383,24 @@ impl<'a> Resolver<'a> {
                         ancestor = self.owners.get(&self.scope[&(a as Id)]).copied();
                     }
                     if matched {
-                        ensure!(
-                            target.is_none(),
-                            "ambiguous enumeratedValues derivedFrom {reference}"
-                        );
+                        if target.is_some() {
+                            super::warn(&mut self.warnings, "enum_reference_ambiguous");
+                            self.bases.insert(n, None);
+                            self.resolving.remove(&(n as Id));
+                            return Ok(None);
+                        }
                         target = Some(Target::declaration(candidate));
                     }
                 }
             }
         }
-        let target =
-            target.with_context(|| format!("unresolved {} derivedFrom {reference}", n.tag))?;
+        if target.is_none() {
+            ensure!(is_enum, "unresolved {} derivedFrom {reference}", n.tag);
+            super::warn(&mut self.warnings, "enum_reference_missing");
+        }
         self.bases.insert(n, target);
         self.resolving.remove(&(n as Id));
-        Ok(Some(target))
+        Ok(target)
     }
 
     fn render(&mut self, n: &'a Node, depth: usize) -> Result<Node> {
@@ -408,8 +476,8 @@ impl<'a> Resolver<'a> {
     }
 }
 
-pub(super) fn resolve(mut root: Node) -> Result<Node> {
-    normalize_positions(&mut root)?;
+pub(super) fn resolve(mut root: Node, warnings: &mut BTreeMap<String, usize>) -> Result<Node> {
+    normalize(&mut root, warnings)?;
     let mut resolver = Resolver {
         work: 8_000_000,
         nodes: 1_000_000,
@@ -417,7 +485,11 @@ pub(super) fn resolve(mut root: Node) -> Result<Node> {
         ..Resolver::default()
     };
     resolver.index(&root, std::ptr::null())?;
-    resolver.render(&root, 0)
+    let tree = resolver.render(&root, 0)?;
+    for (code, count) in resolver.warnings {
+        *warnings.entry(code).or_default() += count;
+    }
+    Ok(tree)
 }
 
 #[cfg(test)]
@@ -477,6 +549,59 @@ mod tests {
                 .replace("derivedFrom=\"Source\"", "derivedFrom=\"PinBlue\""),
         ] {
             assert!(Catalog::parse(invalid.as_bytes()).is_err());
+        }
+    }
+
+    #[test]
+    fn direct_fields_replace_inherited_fields_before_lookup() {
+        let xml = r#"<device><size>8</size><peripherals><peripheral><name>P</name>
+          <baseAddress>0</baseAddress><registers><register><name>R</name><addressOffset>1</addressOffset>
+          <fields><field><name>A</name><bitOffset>0</bitOffset></field></fields></register>
+          <register derivedFrom="R"><name>S</name><addressOffset>2</addressOffset>
+          <field><name>B</name><bitRange>[3:2]</bitRange></field>
+          <range><minimum>0</minimum><maximum>15</maximum></range></register>
+          </registers></peripheral></peripherals></device>"#;
+        let catalog = Catalog::parse(xml.as_bytes()).unwrap();
+        let row = catalog.interpret(Some(2), 8, "write", Some(12), None, "");
+        assert_eq!(row["fields"], json!(["B[3:2]=3"]));
+        assert!(catalog.warnings.contains_key("register_fields_ungrouped"));
+        assert!(catalog.warnings.contains_key("register_range_ungrouped"));
+        let mixed = xml.replace("<field><name>B", "<fields/><field><name>B");
+        assert!(Catalog::parse(mixed.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn optional_enum_failures_preserve_hardware_without_guessing_labels() {
+        let xml = r#"<device><size>8</size><peripherals><peripheral><name>P</name>
+          <baseAddress>64</baseAddress><registers><register><name>R</name><addressOffset>2</addressOffset>
+          <enumeratedValues derivedFrom="R"/><fields>
+          <field><name>A</name><bitOffset>0</bitOffset><enumeratedValues><name>State</name>
+          <enumeratedValue><name>ON</name><value>1</value></enumeratedValue></enumeratedValues></field>
+          <field><name>B</name><bitOffset>1</bitOffset><enumeratedValues><name>State</name>
+          <enumeratedValue><name>OFF</name><value>1</value></enumeratedValue></enumeratedValues></field>
+          <field><name>C</name><bitOffset>2</bitOffset><enumeratedValues derivedFrom="State"/></field>
+          <field><name>D</name><bitOffset>3</bitOffset><enumeratedValues derivedFrom="Z.State"/></field>
+          <field><name>E</name><bitOffset>4</bitOffset><enumeratedValues derivedFrom="B.State"/></field>
+          </fields></register></registers></peripheral></peripherals></device>"#;
+        let catalog = Catalog::parse(xml.as_bytes()).unwrap();
+        let row = catalog.interpret(Some(66), 8, "write", Some(31), None, "");
+        assert_eq!(row["alias"], "P.R");
+        assert_eq!(
+            row["fields"],
+            json!([
+                "A[0]=1 (ON)",
+                "B[1]=1 (OFF)",
+                "C[2]=1",
+                "D[3]=1",
+                "E[4]=1 (OFF)"
+            ])
+        );
+        for code in [
+            "enum_outside_field",
+            "enum_reference_missing",
+            "enum_reference_ambiguous",
+        ] {
+            assert!(catalog.warnings.contains_key(code));
         }
     }
 

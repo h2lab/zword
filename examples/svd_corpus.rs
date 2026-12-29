@@ -56,6 +56,9 @@ fn inspect(root: &Path, path: &[u8]) -> Value {
             for key in ["registers", "addresses", "fields"] {
                 row[key] = summary[key].take();
             }
+            if let Some(warnings) = summary.get_mut("warnings") {
+                row["warnings"] = warnings.take();
+            }
         }
         Err(error) => row["error"] = json!(format!("{error:#}")),
     }
@@ -91,7 +94,7 @@ fn main() -> Result<()> {
         BufWriter::new(File::create_new(&args.report).context("create new JSONL report")?);
     let next = AtomicUsize::new(0);
     let mut hashes = HashSet::new();
-    let (mut ok, mut failed) = (0usize, 0usize);
+    let (mut ok, mut failed, mut warned) = (0usize, 0usize, 0usize);
     thread::scope(|scope| -> Result<()> {
         let (send, receive) = mpsc::sync_channel(usize::from(args.jobs));
         let (paths, next, root) = (&paths, &next, &args.checkout);
@@ -111,6 +114,7 @@ fn main() -> Result<()> {
             report.write_all(b"\n")?;
             if row["ok"] == true {
                 ok += 1;
+                warned += usize::from(row.get("warnings").is_some());
             } else {
                 failed += 1;
             }
@@ -124,7 +128,8 @@ fn main() -> Result<()> {
     ensure!(ok + failed == paths.len(), "incomplete corpus report");
     println!(
         "{}",
-        json!({"files": paths.len(), "unique_sha256": hashes.len(), "ok": ok, "failed": failed})
+        json!({"files": paths.len(), "unique_sha256": hashes.len(), "ok": ok,
+               "with_warnings": warned, "failed": failed})
     );
     Ok(())
 }

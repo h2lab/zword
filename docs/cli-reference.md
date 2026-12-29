@@ -6,6 +6,7 @@ This is the detailed command reference and per-format behaviour that used to be 
 
 ```text
 zword inspect <path> [--offset N] [--limit N]
+zword svd-explain <elf-path> <function-entry> --svd <cmsis-svd-path> [--export FILE] [--comments] [--store DIR]
 zword i64-inspect <path | binary-id --store DIR> [--section ranges|flags|records|functions|names|types] [--offset N] [--limit N]
 zword dyld-image <binary-id> <image-index> [--subcache BINARY_ID]... [--store DIR]
 zword dyld-select <binary-id> <image-index> [--subcache BINARY_ID]... [--store DIR]

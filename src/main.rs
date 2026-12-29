@@ -17,6 +17,7 @@ use zword::{
 use zword::{capsule, catalog, function_index, lookup, onecall, strings, symbols};
 
 mod c_export;
+mod svd_cli;
 
 /// Package version, the source commit recorded by `build.rs`, and the target.
 const VERSION: &str = concat!(
@@ -1355,6 +1356,8 @@ enum Command {
         #[arg(long, default_value_t = 100)]
         limit: usize,
     },
+    /// Explain peripheral accesses in one selected Thumb ELF function using CMSIS-SVD.
+    SvdExplain(svd_cli::ExplainArgs),
     /// Apple boot-chain, SEP and platform firmware: inspect, components,
     /// sep-apps, iboot-symbols, devicetree, trustcache, im4m, decrypt, select.
     Firmware(zword::raw_firmware_cli::FirmwareCommand),
@@ -2905,6 +2908,14 @@ fn run_with_store(
     // Windows: the folder at the store path must be the one recorded for
     // it when other accounts can change its parents.
     zword::store::trust::admit_store_location(requested)?;
+    if let Command::SvdExplain(args) = &command {
+        args.check_paths(requested)?;
+        // Without annotations the store is only an exclusion boundary. Do
+        // not open, create, or hydrate it to explain the two local files.
+        if !args.comments {
+            return run(command);
+        }
+    }
     #[cfg(zword_linux)]
     if let Some(bootstrap) = bootstrap::probe(requested)? {
         return run_bootstrap_store(command, bootstrap, _args);
@@ -3062,6 +3073,7 @@ fn persisted_native_store(command: &mut Command) -> Option<&mut PathBuf> {
 
 fn run(command: Command) -> Result<()> {
     match command {
+        Command::SvdExplain(args) => args.run()?,
         Command::Firmware(command) => zword::raw_firmware_cli::run(command)?,
         Command::I64Inspect {
             path,

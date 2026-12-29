@@ -1,0 +1,21 @@
+<device schemaVersion="1.3">
+  <name>AliasFixture</name><version>1</version><description>Alternate register views</description>
+  <addressUnitBits>8</addressUnitBits><width>32</width><size>32</size>
+  <peripherals><peripheral>
+    <name>ALIASPORT</name><baseAddress>0x40002000</baseAddress>
+    <registers>
+      <register><name>READ32</name><description>Full read view</description><addressOffset>0</addressOffset><size>32</size>
+        <fields><field><name>MODE</name><bitOffset>4</bitOffset><bitWidth>2</bitWidth></field></fields>
+      </register>
+      <register><name>WRITE16</name><description>Narrow write view</description><addressOffset>0</addressOffset><size>16</size>
+        <fields>
+          <field><name>ENABLE</name><bitOffset>0</bitOffset><bitWidth>1</bitWidth></field>
+          <field><name>MODE</name><bitOffset>4</bitOffset><bitWidth>2</bitWidth>
+            <enumeratedValues><enumeratedValue><name>RUN</name><value>3</value></enumeratedValue></enumeratedValues>
+          </field>
+        </fields>
+      </register>
+      <register><name>NEXT</name><description>Adjacent byte</description><addressOffset>4</addressOffset><size>8</size></register>
+    </registers>
+  </peripheral></peripherals>
+</device>

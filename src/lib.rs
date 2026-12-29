@@ -249,6 +249,7 @@ pub mod ssa;
 #[allow(unsafe_code)]
 pub mod store;
 pub mod strings;
+pub mod svd;
 pub mod sweep;
 mod sweep_results;
 pub mod swift;

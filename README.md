@@ -239,6 +239,8 @@ zword sweep-export ./app --output app.tsv     # decompile everything
 
 `zword --help` lists every command, and the [command reference](docs/cli-reference.md) explains each one.
 
+For a selected Cortex-M Thumb function, `zword svd-explain access.elf 0x08000034 --svd device.svd` reports observed MMIO transfers alongside the CMSIS-SVD register and field names. See the [native SVD example](examples/svd/README.md) for comment and export options, supported scope, and headless checks.
+
 ## What it reads
 
 | Area | Supported |

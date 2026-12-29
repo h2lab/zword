@@ -824,10 +824,17 @@ const MAX_ARM_ATTRIBUTE_BYTES: u64 = 64 * 1024;
 /// an `.ARM.attributes` section. `None` when the bytes are not a well-formed
 /// version-A attributes section, or when a file-scope tag cannot be parsed.
 pub(crate) fn parse_arm32_build_attributes(bytes: &[u8]) -> Option<Arm32BuildAttributes> {
-    parse_arm32_attributes(bytes, false)
+    parse_arm32_attributes(bytes, false, None)
 }
 
-fn parse_arm32_attributes(bytes: &[u8], unique_isa: bool) -> Option<Arm32BuildAttributes> {
+pub(crate) fn svd_v7m_attributes(bytes: &[u8]) -> bool {
+    bytes.len() as u64 <= MAX_ARM_ATTRIBUTE_BYTES
+        && parse_arm32_attributes(bytes, true, Some(10)).is_some_and(|a| {
+            a.cpu_arch_profile == u64::from(b'M') && a.thumb_isa_use == 2 && a.arm_isa_use == 0
+        })
+}
+
+fn parse_arm32_attributes(bytes: &[u8], unique_isa: bool, required_arch: Option<u64>) -> Option<Arm32BuildAttributes> {
     let uleb = |bytes: &[u8], at: &mut usize| -> Option<u64> {
         let mut value = 0_u64;
         for shift in (0..64).step_by(7) {
@@ -888,6 +895,7 @@ fn parse_arm32_attributes(bytes: &[u8], unique_isa: bool) -> Option<Arm32BuildAt
             }
             let mut attributes = Arm32BuildAttributes::default();
             let mut seen_isa = [false; 3];
+            let mut arch = None;
             let mut at = 5;
             while at < body.len() {
                 let tag = uleb(body, &mut at)?;
@@ -910,6 +918,11 @@ fn parse_arm32_attributes(bytes: &[u8], unique_isa: bool) -> Option<Arm32BuildAt
                     tag => {
                         let value = uleb(body, &mut at)?;
                         match tag {
+                            6 if required_arch.is_some() => {
+                                if arch.replace(value).is_some() {
+                                    return None;
+                                }
+                            }
                             7 => attributes.cpu_arch_profile = value,
                             8 => attributes.arm_isa_use = value,
                             9 => attributes.thumb_isa_use = value,
@@ -918,6 +931,9 @@ fn parse_arm32_attributes(bytes: &[u8], unique_isa: bool) -> Option<Arm32BuildAt
                         }
                     }
                 }
+            }
+            if required_arch.is_some() && arch != required_arch {
+                return None;
             }
             found = Some(attributes);
         }
@@ -4189,7 +4205,7 @@ impl Image {
                 let attributes = (&data).read_bytes_at(offset, size).ok()?;
                 // The new pass recognizes Thumb-2 frames. Thumb-1 and
                 // values requiring further architecture inference abstain.
-                if parse_arm32_attributes(attributes, true)?.thumb_isa_use != 2 {
+                if parse_arm32_attributes(attributes, true, None)?.thumb_isa_use != 2 {
                     return None;
                 }
             }

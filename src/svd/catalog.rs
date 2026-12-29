@@ -1,3 +1,6 @@
+mod expand;
+mod inherit;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -6,6 +9,7 @@ use serde_json::{Value, json};
 
 // A depth bound also bounds recursive drop of the temporary XML tree. All addresses
 // are byte addresses; all span ends below are exclusive.
+#[derive(Clone)]
 struct Node {
     tag: String,
     derived_from: Option<String>,
@@ -24,11 +28,26 @@ impl Node {
                 Event::Start(start) => {
                     ensure!(stack.len() < 64, "excessive SVD nesting");
                     let tag = std::str::from_utf8(start.name().as_ref())?.to_owned();
+                    // The schema leaves this subtree to vendors. Its own tags, attributes
+                    // and names are not register declarations and must not enter the index.
+                    if tag == "vendorExtensions" && stack.len() == 1 && stack[0].tag == "device" {
+                        reader.read_to_end(start.name())?;
+                        continue;
+                    }
                     let mut derived_from = None;
                     for attr in start.attributes() {
                         let attr = attr?;
                         let key = std::str::from_utf8(attr.key.as_ref())?;
-                        if tag == "field" && key == "derivedFrom" {
+                        if key == "derivedFrom"
+                            && matches!(
+                                tag.as_str(),
+                                "peripheral"
+                                    | "cluster"
+                                    | "register"
+                                    | "field"
+                                    | "enumeratedValues"
+                            )
+                        {
                             derived_from = Some(
                                 quick_xml::escape::unescape(std::str::from_utf8(
                                     attr.value.as_ref(),
@@ -38,12 +57,11 @@ impl Node {
                         } else {
                             ensure!(
                                 tag == "device"
-                                    && matches!(
-                                        key,
-                                        "schemaVersion"
-                                            | "xmlns:xsi"
-                                            | "xsi:noNamespaceSchemaLocation"
-                                    ),
+                                    && (key == "schemaVersion"
+                                        || key == "noNamespaceSchemaLocation"
+                                        || key == "xmlns"
+                                        || key.starts_with("xmlns:")
+                                        || key.ends_with(":noNamespaceSchemaLocation")),
                                 "unsupported SVD <{tag}> attribute {key}"
                             );
                         }
@@ -205,45 +223,9 @@ fn span(start: u32, width: u32) -> String {
     }
 }
 
-type FieldKey<'a> = (&'a str, &'a str, &'a str);
-type FieldIndex<'a> = BTreeMap<FieldKey<'a>, &'a Node>;
-
 impl Field {
-    fn parse<'a>(
-        key: FieldKey<'a>,
-        index: &FieldIndex<'a>,
-        bits: u32,
-        mut access: Access,
-    ) -> Result<Self> {
-        let name = key.2.to_owned();
-        let mut current = key;
-        let mut chain = Vec::new();
-        let mut visited = BTreeSet::new();
-        loop {
-            ensure!(
-                visited.insert(current),
-                "cyclic field derivedFrom at {}.{}.{}",
-                current.0,
-                current.1,
-                current.2
-            );
-            let n = *index.get(&current).with_context(|| {
-                format!(
-                    "unresolved field derivedFrom {}.{}.{}",
-                    current.0, current.1, current.2
-                )
-            })?;
-            chain.push(n);
-            let Some(reference) = n.derived_from.as_deref() else {
-                break;
-            };
-            let mut parts = reference.split('.');
-            current = match (parts.next(), parts.next(), parts.next(), parts.next()) {
-                (Some(f), None, None, None) => (current.0, current.1, f),
-                (Some(p), Some(r), Some(f), None) => (p, r, f),
-                _ => bail!("unsupported field derivedFrom {reference}"),
-            };
-        }
+    fn parse(n: &Node, bits: u32, access: Access) -> Result<Self> {
+        let name = n.required("name")?.to_owned();
         let bounds = |low: u64, high: u64| -> Result<(u64, u64)> {
             ensure!(high >= low, "invalid bit range for {name}");
             Ok((
@@ -253,65 +235,46 @@ impl Field {
                     .context("field width overflow")?,
             ))
         };
-        let mut position: Option<(u64, u64)> = None;
-        let mut enums = None;
-        for n in chain.into_iter().rev() {
-            n.accepts(&[
-                "name",
-                "description",
-                "bitOffset",
-                "bitWidth",
-                "lsb",
-                "msb",
-                "bitRange",
-                "access",
-                "enumeratedValues",
-                "modifiedWriteValues",
-                "readAction",
-                "writeConstraint",
-            ])?;
-            access = access.at(n)?;
-            if n.children.iter().any(|g| g.tag == "enumeratedValues") {
-                enums = Some(n);
+        n.accepts(&[
+            "name",
+            "description",
+            "bitOffset",
+            "bitWidth",
+            "lsb",
+            "msb",
+            "bitRange",
+            "access",
+            "enumeratedValues",
+            "modifiedWriteValues",
+            "readAction",
+            "writeConstraint",
+        ])?;
+        let access = access.at(n)?;
+        let (start, width) = match (
+            n.number("bitOffset")?,
+            n.number("bitWidth")?,
+            n.number("lsb")?,
+            n.number("msb")?,
+            n.get("bitRange")?,
+        ) {
+            (Some(start), width, None, None, None) => (start, width.unwrap_or(1)),
+            (None, None, Some(low), Some(high), None) => bounds(low, high)?,
+            (None, None, None, None, Some(range)) => {
+                let (high, low) = range
+                    .strip_prefix('[')
+                    .and_then(|s| s.strip_suffix(']'))
+                    .and_then(|s| s.split_once(':'))
+                    .context("expected bitRange [msb:lsb]")?;
+                bounds(number(low)?, number(high)?)?
             }
-            position = match (
-                n.number("bitOffset")?,
-                n.number("bitWidth")?,
-                n.number("lsb")?,
-                n.number("msb")?,
-                n.get("bitRange")?,
-            ) {
-                (None, None, None, None, None) => position,
-                (Some(start), width, None, None, None) => {
-                    Some((start, width.or(position.map(|(_, w)| w)).unwrap_or(1)))
-                }
-                (None, Some(width), None, None, None) => Some((
-                    position.context("bitWidth without inherited bitOffset")?.0,
-                    width,
-                )),
-                (None, None, Some(low), Some(high), None) => Some(bounds(low, high)?),
-                (None, None, None, None, Some(range)) => {
-                    let (high, low) = range
-                        .strip_prefix('[')
-                        .and_then(|s| s.strip_suffix(']'))
-                        .and_then(|s| s.split_once(':'))
-                        .context("expected bitRange [msb:lsb]")?;
-                    Some(bounds(number(low)?, number(high)?)?)
-                }
-                _ => bail!("incomplete or conflicting field position for {name}"),
-            };
-        }
-        let (start, width) = position.context("missing field position")?;
+            _ => bail!("incomplete or conflicting field position for {name}"),
+        };
         ensure!(
             start < u64::from(bits) && width > 0 && width <= u64::from(bits) - start,
             "field {name} extends outside register"
         );
         let mut write_labels = BTreeMap::<_, BTreeSet<_>>::new();
-        for group in enums
-            .into_iter()
-            .flat_map(|n| &n.children)
-            .filter(|g| g.tag == "enumeratedValues")
-        {
+        for group in n.children.iter().filter(|g| g.tag == "enumeratedValues") {
             group.accepts(&["name", "usage", "headerEnumName", "enumeratedValue"])?;
             let write = match group.get("usage")? {
                 None | Some("read-write" | "write") => true,
@@ -394,6 +357,7 @@ impl Catalog {
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         let root = Node::parse(bytes)?;
         ensure!(root.tag == "device", "expected <device> root");
+        let root = expand::flatten(inherit::resolve(root)?)?;
         root.accepts(&[
             "vendor",
             "vendorID",
@@ -402,6 +366,8 @@ impl Catalog {
             "version",
             "description",
             "licenseText",
+            "vendorExtensions",
+            "protection",
             "cpu",
             "headerSystemFilename",
             "headerDefinitionsPrefix",
@@ -425,26 +391,6 @@ impl Catalog {
         .at(&root)?;
         let ps = root.one("peripherals")?.context("missing peripherals")?;
         ps.accepts(&["peripheral"])?;
-        // References may point forward and across registers. Index before interpreting
-        // any layout; ambiguous paths must never be resolved by declaration order.
-        let mut field_index = FieldIndex::new();
-        for peripheral in &ps.children {
-            let port = peripheral.required("name")?;
-            if let Some(regs) = peripheral.one("registers")? {
-                for reg in regs.children.iter().filter(|c| c.tag == "register") {
-                    let register = reg.required("name")?;
-                    if let Some(fields) = reg.one("fields")? {
-                        for field in &fields.children {
-                            let name = field.required("name")?;
-                            ensure!(
-                                field_index.insert((port, register, name), field).is_none(),
-                                "ambiguous field derivedFrom path {port}.{register}.{name}"
-                            );
-                        }
-                    }
-                }
-            }
-        }
         let mut registers = BTreeMap::<_, Vec<Register>>::new();
         let mut ranges = Vec::new();
         let mut names = BTreeSet::new();
@@ -454,6 +400,10 @@ impl Catalog {
                 "version",
                 "description",
                 "alternatePeripheral",
+                "prependToName",
+                "appendToName",
+                "protection",
+                "disableCondition",
                 "groupName",
                 "headerStructName",
                 "baseAddress",
@@ -491,6 +441,7 @@ impl Catalog {
                         "displayName",
                         "description",
                         "alternateGroup",
+                        "protection",
                         "alternateRegister",
                         "addressOffset",
                         "size",
@@ -520,13 +471,8 @@ impl Catalog {
                         fs.accepts(&["field"])?;
                         for f in &fs.children {
                             fields.push(
-                                Field::parse(
-                                    (port, name, f.required("name")?),
-                                    &field_index,
-                                    bits,
-                                    access,
-                                )
-                                .with_context(|| format!("fields of {port}.{name}"))?,
+                                Field::parse(f, bits, access)
+                                    .with_context(|| format!("fields of {port}.{name}"))?,
                             );
                         }
                     }
@@ -546,6 +492,17 @@ impl Catalog {
             regs.sort_unstable_by(|a, b| a.name.cmp(&b.name));
         }
         Ok(Self { registers, ranges })
+    }
+
+    pub(super) fn summary(&self) -> Value {
+        let registers: usize = self.registers.values().map(Vec::len).sum();
+        let fields: usize = self
+            .registers
+            .values()
+            .flatten()
+            .map(|r| r.fields.len())
+            .sum();
+        json!({"addresses": self.registers.len(), "registers": registers, "fields": fields})
     }
 
     pub fn is_peripheral_word(&self, address: u64) -> bool {
@@ -686,6 +643,18 @@ mod tests {
         }
         let cycle = xml.replace("P.COMMAND.MODE", "ALSO_STATE");
         assert!(Catalog::parse(cycle.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn vendor_extension_names_do_not_join_the_inheritance_index() {
+        let xml = device("<register><name>R</name><addressOffset>0</addressOffset></register>")
+            .replace("<device>", "<device noNamespaceSchemaLocation='CMSIS-SVD.xsd'>")
+            .replace("</device>", "<vendorExtensions><book type='datasheet'/><register derivedFrom='missing'/></vendorExtensions></device>");
+        let cat = Catalog::parse(xml.as_bytes()).unwrap();
+        assert_eq!(
+            cat.summary(),
+            json!({"addresses":1,"registers":1,"fields":0})
+        );
     }
 
     #[test]

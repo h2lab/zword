@@ -16,6 +16,11 @@ struct Transfer {
     slice: Option<(u32, u32)>,
 }
 
+/// Parse and count the same register views used for interpreting machine transfers.
+pub fn catalog_summary(bytes: &[u8]) -> Result<Value> {
+    Ok(catalog::Catalog::parse(bytes)?.summary())
+}
+
 /// Produce schema-1 evidence. Addresses refer to the transfer, not a pseudocode line anchor.
 pub fn explain(elf: &[u8], entry: u64, svd: &[u8]) -> Result<Value> {
     let catalog = catalog::Catalog::parse(svd)?;

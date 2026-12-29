@@ -21,4 +21,14 @@ python3 examples/svd/check.py --zword "$PWD/target/debug/zword"
 
 Only the test harness uses Python (standard library). It compiles the seven synthetic Thumb functions in `fixture/` with `arm-none-eabi-gcc` (`ARM_GCC` overrides it), invokes the native Rust subcommand, and checks its JSON and persistent comments against independent expectations. `--evidence-dir DIR` retains the macro-write export for comparison with other engines.
 
-The native reader handles byte-addressed registers, same-address aliases, fields, exact write enumerations and locally or fully qualified field inheritance. It rejects peripheral/register inheritance, clusters and register arrays instead of silently flattening them. The instruction pass examines a straight-line prefix of one sized Thumb function in a linked ARMv7-M ELF. It is not a general all-path ARM analyzer.
+The native reader handles nested clusters, same-address register views and exact write enumerations. It resolves `derivedFrom` before expanding arrays, so an inherited layout can be instantiated at a new base address. A cluster's offset is relative to its parent, and a field array's `dimIncrement` is measured in bits, not bytes. Qualified names retain the cluster and index, so two clusters can both have a `STATUS` register without colliding. Cyclic or unresolved references, inconsistent dimensions and address overflows are errors.
+
+The instruction pass still examines a straight-line prefix of one sized Thumb function in a linked ARMv7-M ELF. It is not a general all-path ARM analyzer.
+
+## Check a local CMSIS-SVD corpus
+
+```sh
+cargo run --locked --example svd_corpus -- /path/to/cmsis-svd-data /tmp/svd-report.jsonl --jobs 4
+```
+
+Use a new report path. The runner parses every tracked `.svd` file with the same Rust catalogue used by `svd-explain`. Each row includes the Git-relative path, file digest and either the catalogue counts or an error. `registers` counts named views, `addresses` counts distinct register start addresses, and `fields` counts fields across those views. Compare reports by path rather than row order; corpus coverage alone does not establish that each field is correct.

@@ -84,10 +84,18 @@ def main():
                 second = native('annotations', *note_args, '--full')
                 assert first == second, second
                 assert not native('annotations', binary_id, '--kind', 'address_comment', '--address', start)['entries']
+        # The same store instruction now targets the second register in the second
+        # cluster of a peripheral derived from a forward declaration.
+        expanded = native('svd-explain', elf, hex(BASE + 0x34), '--svd', fixture / 'cluster_array.svd')
+        write, = [r for r in expanded['records'] if r['site'] == hex(BASE + 0x38)]
+        assert write['observed']['address'] == '0x40002000', write
+        assert write['svd']['alias'] == 'ALIASPORT.BANKB.COMMAND[1]', write
+        assert write['svd']['fields'] == ['MODE[5:4]=3 (RUN)'], write
+
         if args.evidence_dir:
             args.evidence_dir.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(work / 'alias_macro_write.json', args.evidence_dir / 'zword.json')
-    print('Seven native Zword fixture cases passed.')
+    print('Seven native Zword fixture cases and the inherited cluster-array layout passed.')
 
 
 if __name__ == '__main__':

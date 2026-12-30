@@ -1,0 +1,11 @@
+--- a/data/SiFive-Community/e310x.svd
++++ b/data/SiFive-Community/e310x.svd
+@@ -2048,7 +2048,7 @@
+             <field><name>cmp0ip</name><msb>28</msb><lsb>28</lsb></field>
+ 
+             <field><name>cmp3gang</name><msb>27</msb><lsb>27</lsb></field>
+-            <field><name>cmp2gang</name><msb>36</msb><lsb>26</lsb></field>
++            <field><name>cmp2gang</name><msb>26</msb><lsb>26</lsb></field>
+             <field><name>cmp1gang</name><msb>25</msb><lsb>25</lsb></field>
+             <field><name>cmp0gang</name><msb>24</msb><lsb>24</lsb></field>
+ 

@@ -1,0 +1,54 @@
+diff --git a/data/GigaDevice/GD32VF103.svd b/data/GigaDevice/GD32VF103.svd
+--- a/data/GigaDevice/GD32VF103.svd
++++ b/data/GigaDevice/GD32VF103.svd
+@@ -18106,13 +18106,12 @@
+       <name>DMA1</name>
+       <description>Direct memory access controller</description>
+        <groupName>DMA</groupName>
+-      <baseAddress>0x40020000</baseAddress>
++      <baseAddress>0x40020400</baseAddress>
+       <addressBlock>
+         <offset>0x0</offset>
+         <size>0x400</size>
+         <usage>registers</usage>
+       </addressBlock>
+-      <baseAddress>0x40020400</baseAddress>
+       <interrupt>
+         <name>DMA1_Channel0</name>
+         <value>75</value>
+@@ -29646,7 +29645,7 @@
+               <description>RTC prescaler value high</description>
+               <bitOffset>0</bitOffset>
+               <bitWidth>4</bitWidth>
+-              <access>write</access>
++              <access>write-only</access>
+             </field>
+           </fields>
+         </register>
+@@ -29664,7 +29663,7 @@
+               <description>RTC prescaler value low</description>
+               <bitOffset>0</bitOffset>
+               <bitWidth>16</bitWidth>
+-              <access>write</access>
++              <access>write-only</access>
+             </field>
+           </fields>
+         </register>
+@@ -29742,7 +29741,7 @@
+           <description>Alarm high register</description>
+           <addressOffset>0x20</addressOffset>
+           <size>0x20</size>
+-          <access>write</access>
++          <access>write-only</access>
+           <resetValue>0x0000FFFF</resetValue>
+           <fields>
+             <field>
+@@ -29759,7 +29758,7 @@
+           <description>RTC alarm low register</description>
+           <addressOffset>0x24</addressOffset>
+           <size>0x20</size>
+-          <access>write</access>
++          <access>write-only</access>
+           <resetValue>0x0000FFFF</resetValue>
+           <fields>
+             <field>

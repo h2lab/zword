@@ -1,0 +1,11 @@
+diff --git a/data/Espressif/esp32p4.svd b/data/Espressif/esp32p4.svd
+--- a/data/Espressif/esp32p4.svd
++++ b/data/Espressif/esp32p4.svd
+@@ -2763,6 +2763,7 @@
+         <register>
+           <dim>2</dim>
+           <dimIncrement>0xC0</dimIncrement>
++          <dimIndex>1-2</dimIndex>
+           <name>OUT_CONF0_CH%s</name>
+           <description>Configure 0 register of Tx channel 1</description>
+           <addressOffset>0x190</addressOffset>
